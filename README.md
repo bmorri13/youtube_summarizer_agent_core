@@ -56,18 +56,36 @@ docker compose run --rm fetcher python local_fetcher.py       # run the fetcher 
 
 ## Deploy
 
-A push to `main` deploys: GitHub Actions copies the code to the server over Tailscale and rebuilds
-the fetcher. The `notes/` folder stays as it is.
+A push to `main` deploys: GitHub Actions copies the code to the server over Tailscale, rebuilds the
+fetcher, and has the new container ask Claude, YouTube and Supabase one question each. If the build
+fails, the old container keeps running. The `notes/` folder stays as it is.
 
-Pull requests build the same image and run the tests in it. To run the tests yourself:
+To ask those questions yourself: `docker exec youtube-fetcher python local_fetcher.py --check`. It
+summarizes nothing and posts nothing.
+
+Pull requests build every image and run the tests. To run the tests yourself:
 
 ```bash
-pip install -r requirements.txt pytest
+pip install -r requirements.txt -r requirements-test.txt
 python -m pytest tests
+```
+
+## Updates
+
+Renovate opens a pull request for new versions, once a week for the small ones. The
+software-factory agent reads each one, merges the low-risk ones, checks the deploy, and goes back if
+it failed. What counts as low risk is in [.factory/risk.md](.factory/risk.md). The rest waits for a
+person.
+
+The versions are in `requirements.in`. After changing it, write the lock again:
+
+```bash
+uv pip compile requirements.in --generate-hashes --universal --python-version=3.15 --output-file=requirements.txt
 ```
 
 ## If something is wrong
 
+- **Whether a summary reached Slack:** the log says "Posted to Slack" or "Slack post failed".
 - **What the fetcher did:** `docker exec youtube-fetcher tail -n 100 /var/log/fetcher.log`
 - **"not searchable yet: OpenAI failed":** the summaries are safe in Supabase. Check the credits of
   the OpenAI account.

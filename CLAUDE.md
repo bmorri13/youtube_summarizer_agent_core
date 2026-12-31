@@ -149,8 +149,10 @@ and is not started by the deploy. Bring it up with
 ## CI/CD
 
 GitHub Actions workflows in `.github/workflows/`:
-- **`checks.yml`** — Builds the fetcher image and runs the tests in it, on pull requests.
-- **`deploy.yml`** — Deploys to homelab via Tailscale SSH: syncs code via rsync, rebuilds Docker containers. Triggered on push to main.
+- **`checks.yml`** — On pull requests: builds every image, runs the tests in the fetcher image, and opens the chatbot and the API.
+- **`deploy.yml`** — Deploys to homelab via Tailscale SSH: syncs code via rsync, rebuilds the fetcher, then runs `local_fetcher.py --check` in it, which asks Claude, YouTube and Supabase one question each. Triggered on push to main, except for files the server does not run.
+
+Dependencies are pinned: `requirements.in` holds the direct ones, `requirements.txt` is the lock `uv pip compile` writes from it. `renovate.json` and `.factory/risk.md` say how updates arrive and which ones the software-factory agent may merge.
 
 ## Environment Variables
 

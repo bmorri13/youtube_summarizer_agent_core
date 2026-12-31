@@ -1,8 +1,10 @@
 """A new video goes from the channel to a note, Supabase and Slack, once."""
 
+import json
 import types
 
 import local_fetcher
+from tools.slack import send_slack_notification
 
 VIDEO = {"success": True, "video_id": "abcdefghijk", "video_url": "https://www.youtube.com/watch?v=abcdefghijk",
          "title": "A video", "channel_id": "UC1", "channel_name": "Channel"}
@@ -36,3 +38,32 @@ def test_new_video(fake, index, monkeypatch, capsys):
 
     local_fetcher.main()  # the same video again: nothing new
     assert len(fake.prompts) == 3 and len(fake.rows) == 1 and len(fake.slack) == 1
+
+
+def test_check(fake, monkeypatch, capsys):
+    index = {"videos": {"abcdefghijk": {}}}
+    (fake.notes / "processed_videos.json").write_text(json.dumps(index))
+    monkeypatch.setattr(local_fetcher, "YouTubeTranscriptApi",
+                        lambda: types.SimpleNamespace(fetch=lambda video_id: ["Hello", "world"]))
+    assert local_fetcher.check(pause=0)
+    assert fake.rows == [] and fake.slack == [] and fake.prompts == []
+
+    fake.supabase = "down"
+    assert not local_fetcher.check(pause=0)
+    assert "Supabase: FAILED" in capsys.readouterr().out
+
+    def broken(video_id):
+        raise ValueError("cannot read the answer")
+
+    fake.supabase = "ok"
+    monkeypatch.setattr(local_fetcher, "YouTubeTranscriptApi", lambda: types.SimpleNamespace(fetch=broken))
+    assert not local_fetcher.check(pause=0)
+
+
+def test_a_slack_failure_is_logged_without_the_address(fake, caplog):
+    fake.slack_down = True
+    answer = send_slack_notification.invoke({"video_title": "A video", "channel_name": "C", "video_url": "u",
+                                             "overview": "o", "key_points": ["k"]})
+    assert json.loads(answer)["success"] is False
+    assert "Slack post failed (404): A video" in caplog.text
+    assert "127.0.0.1" not in caplog.text + answer

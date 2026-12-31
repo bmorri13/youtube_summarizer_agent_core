@@ -24,6 +24,7 @@ class Fake:
         self.claude = []        # the answers Claude gives, in order
         self.prompts = []
         self.slack = []
+        self.slack_down = False
 
     def handle(self, method, url, body):
         if url.path.endswith("/embeddings"):
@@ -44,13 +45,18 @@ class Fake:
             return 200, {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
                          "content": content, "stop_reason": "tool_use" if tools else "end_turn",
                          "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        if url.path.startswith("/v1/models/"):
+            return 200, {"id": url.path.split("/")[-1], "type": "model", "display_name": "Claude",
+                         "created_at": "2026-01-01T00:00:00Z"}
         if url.path == "/slack":
+            if self.slack_down:
+                return 404, "no_service"
             self.slack.append(body)
             return 200, "ok"
 
         assert url.path == "/rest/v1/documents", url.path
         if self.supabase == "down":
-            return 503, {"message": "down", "code": "503", "details": None, "hint": None}
+            return 500, {"message": "down", "code": "500", "details": None, "hint": None}
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         rows = [r for r in self.rows
                 if (query.get("embedding") != "is.null" or r["embedding"] is None)
@@ -101,6 +107,8 @@ def fake(tmp_path, monkeypatch):
     import vector_store
     from openai import OpenAI
     from supabase import create_client
+    monkeypatch.setattr(vector_store, "SUPABASE_URL", base)  # read when the module loads
+    monkeypatch.setattr(vector_store, "SUPABASE_SERVICE_KEY", "test")
     monkeypatch.setattr(vector_store, "_openai_client", OpenAI(api_key="test", base_url=base + "/v1", max_retries=0))
     monkeypatch.setattr(vector_store, "_supabase_client", create_client(base, "test.test.test"))
     state.notes = tmp_path

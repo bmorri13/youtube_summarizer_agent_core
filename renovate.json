@@ -1,0 +1,73 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>bmorri13/renovate-config"
+  ],
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^requirements\\.txt$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "supercronic in the fetcher's image: the version and the checksum of its release file, moved together.",
+      "managerFilePatterns": [
+        "/^Dockerfile\\.fetcher$/"
+      ],
+      "matchStrings": [
+        "ARG SUPERCRONIC_VERSION=(?<currentValue>\\S+)\\nADD --checksum=sha256:(?<currentDigest>[a-f0-9]{64})"
+      ],
+      "depNameTemplate": "aptible/supercronic",
+      "datasourceTemplate": "github-release-attachments"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The app's packages come apart from the chatbot page's: they are deployed, and the page is not.",
+      "matchFileNames": [
+        "requirements.in",
+        "requirements.txt",
+        "requirements-test.txt"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "Python packages (minor and patch)"
+    },
+    {
+      "description": "What runs the agent, on its own: its minors wait for a person, and the agent gives a pull request the largest update type in it.",
+      "matchPackageNames": [
+        "langchain**",
+        "langgraph**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "LangChain and LangGraph"
+    },
+    {
+      "description": "supercronic comes with the images it is built into.",
+      "matchPackageNames": [
+        "aptible/supercronic"
+      ],
+      "groupName": "container images",
+      "schedule": [
+        "* 0-5 * * 1"
+      ],
+      "updateNotScheduled": false
+    },
+    {
+      "description": "requirements.txt is a lock that uv writes whole, with hashes (the pip-compile manager, above). Edited pin by pin it stops fitting together.",
+      "matchManagers": [
+        "pip_requirements"
+      ],
+      "matchFileNames": [
+        "requirements.txt"
+      ],
+      "enabled": false
+    }
+  ]
+}

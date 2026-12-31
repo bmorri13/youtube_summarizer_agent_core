@@ -1,44 +1,24 @@
-# Local transcript fetcher container with cron
-#
-# This container runs on a homelab server. It fetches YouTube transcripts
-# locally (avoiding IP blocking) and runs the agent directly in-process.
+# The container that runs on the home server: every 30 minutes it looks for a new video,
+# fetches the transcript (YouTube blocks cloud addresses) and runs the agent on it.
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
-FROM python:3.12-slim
-
-# Install curl for supercronic download
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install supercronic (cron replacement designed for containers)
-# https://github.com/aptible/supercronic
-ENV SUPERCRONIC_URL=https://github.com/aptible/supercronic/releases/download/v0.2.29/supercronic-linux-amd64 \
-    SUPERCRONIC_SHA1SUM=cd48d45c4b10f3f0bfdd3a57d054cd05ac96812b
-RUN curl -fsSLO "$SUPERCRONIC_URL" \
-    && echo "${SUPERCRONIC_SHA1SUM}  supercronic-linux-amd64" | sha1sum -c - \
-    && chmod +x supercronic-linux-amd64 \
-    && mv supercronic-linux-amd64 /usr/local/bin/supercronic
+# supercronic: cron for containers. Renovate moves the version and the checksum together.
+ARG SUPERCRONIC_VERSION=v0.2.52
+ADD --checksum=sha256:e618162b8c48b42027460defcfebf68349011c99c65e263a9965623a035be48f --chmod=755 \
+    https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-amd64 \
+    /usr/local/bin/supercronic
 
 WORKDIR /app
 
-# Copy requirements and install
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
-# Copy full application code (fetcher now runs agent in-process)
-COPY local_fetcher.py .
-COPY agent.py .
-COPY observability.py .
-COPY vector_store.py .
+COPY local_fetcher.py agent.py observability.py vector_store.py ./
 COPY tools/ ./tools/
 
-# Create crontab file (every 30 minutes)
-RUN echo "*/30 * * * * cd /app && python local_fetcher.py >> /var/log/fetcher.log 2>&1" > /app/crontab
-
-# Create log file
-RUN touch /var/log/fetcher.log
+RUN echo "*/30 * * * * cd /app && python local_fetcher.py >> /var/log/fetcher.log 2>&1" > /app/crontab \
+    && touch /var/log/fetcher.log
 
 ENV PYTHONUNBUFFERED=1
 
-# Default: run supercronic with our crontab
 CMD ["supercronic", "/app/crontab"]
