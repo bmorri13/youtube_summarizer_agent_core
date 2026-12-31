@@ -101,8 +101,7 @@ async def health():
         "model": os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-6"),
         "slack_configured": bool(
             os.environ.get("SLACK_WEBHOOK_URL") or os.environ.get("SLACK_BOT_TOKEN")
-        ),
-        "notes_backend": os.environ.get("NOTES_BACKEND", "local")
+        )
     }
 
 

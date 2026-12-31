@@ -19,12 +19,13 @@ youtube-analyzer.zip
 .vscode/
 *.swp
 
-# Terraform
-**/.terraform/
+# The old AWS setup is gone from the repository. A checkout can still hold its local
+# state and variables, which contain secrets.
+terraform/
 *.tfstate
 *.tfstate.*
+*.tfvars
 *.tfplan
-crash.log
 
 # Claude Code
 .claude/

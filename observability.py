@@ -102,8 +102,3 @@ def get_logger() -> logging.Logger:
     if _logger is None:
         _logger = setup_logging()
     return _logger
-
-
-def flush_traces():
-    """No-op — retained for backward compatibility with callers."""
-    pass

@@ -1,4 +1,4 @@
-"""Note saving tool with local filesystem and S3 backends."""
+"""Note saving tool: markdown files on disk, and a copy in Supabase."""
 
 import json
 import logging
@@ -11,7 +11,6 @@ from langchain_core.tools import tool as langchain_tool
 logger = logging.getLogger(__name__)
 
 PROCESSED_VIDEOS_FILE = "processed_videos.json"
-AWS_REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
 
 
 class ProcessedIndexLoadError(Exception):
@@ -46,28 +45,6 @@ def save_to_local(title: str, content: str, directory: str) -> str:
     return filepath
 
 
-def save_to_s3(title: str, content: str, bucket: str) -> str:
-    """Save note to S3 bucket."""
-    import boto3
-
-    s3 = boto3.client("s3", region_name=AWS_REGION)
-
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"{timestamp}_{sanitize_filename(title)}.md"
-    key = f"notes/{filename}"
-
-    full_content = f"# {title}\n\n*Generated: {datetime.now().isoformat()}*\n\n{content}"
-
-    s3.put_object(
-        Bucket=bucket,
-        Key=key,
-        Body=full_content.encode("utf-8"),
-        ContentType="text/markdown"
-    )
-
-    return f"s3://{bucket}/{key}"
-
-
 @langchain_tool
 def save_note(
     title: str,
@@ -76,7 +53,7 @@ def save_note(
     channel_id: str = None,
     channel_name: str = None
 ) -> str:
-    """Save a summary or note to storage (local filesystem or S3). Returns the path where the note was saved. For YouTube videos, include video_id, channel_id, and channel_name to track the video as processed.
+    """Save a summary or note to storage. Returns the path where the note was saved. For YouTube videos, include video_id, channel_id, and channel_name to track the video as processed.
 
     Args:
         title: Title for the note
@@ -91,28 +68,17 @@ def save_note(
             "error": "Note content cannot be empty"
         })
 
-    backend = os.environ.get("NOTES_BACKEND", "local")
-
     try:
-        if backend == "s3":
-            bucket = os.environ.get("NOTES_S3_BUCKET")
-            if not bucket:
-                return json.dumps({
-                    "success": False,
-                    "error": "NOTES_S3_BUCKET not configured"
-                })
-            path = save_to_s3(title, content, bucket)
-        else:
-            directory = os.environ.get("NOTES_LOCAL_DIR", "./notes")
-            path = save_to_local(title, content, directory)
+        path = save_to_local(title, content, os.environ.get("NOTES_LOCAL_DIR", "./notes"))
 
-        # Ingest into vector store if configured.
+        # Save to Supabase if configured.
         #
         # This runs BEFORE mark_video_processed so the outcome can be recorded in
-        # the index. Ingestion failure is deliberately non-fatal — the note is
-        # already on disk and re-running the agent would cost another LLM call and
-        # create a duplicate note. Instead the failure is recorded so the fetcher's
-        # reconcile pass can retry just the ingestion later.
+        # the index. A failure is deliberately non-fatal — the note is already on
+        # disk and re-running the agent would cost another LLM call and create a
+        # duplicate note. Instead the failure is recorded so the fetcher's
+        # reconcile pass can save just the row later. A missing embedding is not a
+        # failure: the row is there, and the reconcile pass adds the embedding.
         vector_ingested = None
         if os.environ.get("SUPABASE_URL"):
             vector_ingested = False
@@ -120,12 +86,11 @@ def save_note(
                 from vector_store import ingest_document
                 vector_ingested = ingest_document(content, path, metadata={"title": title})
             except Exception as e:
-                logger.error(f"Vector ingestion raised for {path}: {e}", exc_info=True)
+                logger.error(f"Saving {path} to Supabase raised: {e}", exc_info=True)
 
             if not vector_ingested:
                 logger.error(
-                    f"Vector ingestion FAILED for {path} — note saved to disk but "
-                    "absent from the vector store; queued for retry"
+                    f"{path} is saved on disk but not in Supabase; the next run tries again"
                 )
 
         # Track video as processed if video_id provided
@@ -147,7 +112,7 @@ def save_note(
             result["vector_ingested"] = vector_ingested
             if not vector_ingested:
                 result["warning"] = (
-                    "Note saved, but indexing into the vector store failed. "
+                    "Note saved, but its copy in Supabase failed. "
                     "It will be retried automatically; no action needed."
                 )
 
@@ -166,12 +131,8 @@ def save_note(
 
 def _get_processed_index_path() -> str:
     """Get the path to the processed videos index file."""
-    backend = os.environ.get("NOTES_BACKEND", "local")
-    if backend == "s3":
-        return f"metadata/{PROCESSED_VIDEOS_FILE}"
-    else:
-        directory = os.environ.get("NOTES_LOCAL_DIR", "./notes")
-        return os.path.join(directory, PROCESSED_VIDEOS_FILE)
+    directory = os.environ.get("NOTES_LOCAL_DIR", "./notes")
+    return os.path.join(directory, PROCESSED_VIDEOS_FILE)
 
 
 def load_processed_index() -> dict:
@@ -185,15 +146,10 @@ def load_processed_index() -> dict:
             transient or unexpected error (NOT a missing file). This prevents
             callers from writing back incomplete data.
     """
-    backend = os.environ.get("NOTES_BACKEND", "local")
-
     empty_index = {"videos": {}, "channels": {}}
 
     try:
-        if backend == "s3":
-            return _load_index_from_s3()
-        else:
-            return _load_index_from_local()
+        return _load_index_from_local()
     except FileNotFoundError:
         return empty_index
     except Exception as e:
@@ -214,73 +170,18 @@ def _load_index_from_local() -> dict:
         return json.load(f)
 
 
-def _load_index_from_s3() -> dict:
-    """Load index from S3."""
-    import boto3
-    from botocore.exceptions import ClientError
-
-    bucket = os.environ.get("NOTES_S3_BUCKET")
-    if not bucket:
-        raise ValueError("NOTES_S3_BUCKET not configured")
-
-    s3 = boto3.client("s3", region_name=AWS_REGION)
-    key = f"metadata/{PROCESSED_VIDEOS_FILE}"
-
-    try:
-        response = s3.get_object(Bucket=bucket, Key=key)
-        return json.loads(response["Body"].read().decode("utf-8"))
-    except ClientError as e:
-        if e.response["Error"]["Code"] == "NoSuchKey":
-            # Fallback: check old location for backwards compatibility
-            try:
-                response = s3.get_object(Bucket=bucket, Key=f"notes/{PROCESSED_VIDEOS_FILE}")
-                return json.loads(response["Body"].read().decode("utf-8"))
-            except ClientError:
-                raise FileNotFoundError(f"Index file not found: s3://{bucket}/{key}")
-        raise
-
-
 def save_processed_index(index: dict) -> None:
     """Save the processed videos index to storage.
 
     Args:
         index: dict with 'videos' and 'channels' keys
     """
-    backend = os.environ.get("NOTES_BACKEND", "local")
-
-    if backend == "s3":
-        _save_index_to_s3(index)
-    else:
-        _save_index_to_local(index)
-
-
-def _save_index_to_local(index: dict) -> None:
-    """Save index to local filesystem."""
     directory = os.environ.get("NOTES_LOCAL_DIR", "./notes")
     os.makedirs(directory, exist_ok=True)
 
     path = os.path.join(directory, PROCESSED_VIDEOS_FILE)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(index, f, indent=2)
-
-
-def _save_index_to_s3(index: dict) -> None:
-    """Save index to S3."""
-    import boto3
-
-    bucket = os.environ.get("NOTES_S3_BUCKET")
-    if not bucket:
-        raise ValueError("NOTES_S3_BUCKET not configured")
-
-    s3 = boto3.client("s3", region_name=AWS_REGION)
-    key = f"metadata/{PROCESSED_VIDEOS_FILE}"
-
-    s3.put_object(
-        Bucket=bucket,
-        Key=key,
-        Body=json.dumps(index, indent=2).encode("utf-8"),
-        ContentType="application/json"
-    )
 
 
 def is_video_processed(video_id: str) -> bool:
@@ -318,7 +219,7 @@ def mark_video_processed(
     Updates existing entry if present (preserves processing_started timestamp
     from when local_fetcher marked it as "processing").
 
-    If the index cannot be loaded (transient S3 error), the write is skipped
+    If the index cannot be loaded (a read error), the write is skipped
     to prevent overwriting the existing index with incomplete data.
 
     Args:
@@ -327,8 +228,8 @@ def mark_video_processed(
         channel_id: YouTube channel ID
         channel_name: Channel name
         note_path: Path where the note was saved
-        vector_ingested: Whether the note was successfully indexed into the
-            vector store. None means the vector store is not configured.
+        vector_ingested: Whether the note is in Supabase, with or without an
+            embedding. None means Supabase is not configured.
             False marks the note for retry by the fetcher's reconcile pass.
     """
     try:
@@ -361,9 +262,9 @@ def mark_video_processed(
 
 
 def mark_vector_ingested(video_id: str, ingested: bool = True) -> None:
-    """Record the vector-store ingestion outcome for an already-processed video.
+    """Record whether the note of an already-processed video is in Supabase.
 
-    Used by the fetcher's reconcile pass to flip a note from pending to ingested
+    Used by the fetcher's reconcile pass to flip a note from pending to saved
     once a retry succeeds.
 
     Args:
@@ -389,10 +290,10 @@ def mark_vector_ingested(video_id: str, ingested: bool = True) -> None:
 
 
 def get_pending_vector_ingestion() -> list[dict]:
-    """Return processed videos whose notes are not yet in the vector store.
+    """Return processed videos whose notes are not yet in Supabase.
 
     Only entries explicitly marked False are returned. Entries with None
-    (vector store not configured) and pre-existing entries missing the key
+    (Supabase not configured) and pre-existing entries missing the key
     are ignored, so enabling this code on an existing index does not trigger
     a mass re-ingest of notes that are already indexed.
 
@@ -425,7 +326,7 @@ def update_channel_checked(
 ) -> None:
     """Update the last checked time for a channel.
 
-    If the index cannot be loaded (transient S3 error), the write is skipped
+    If the index cannot be loaded (a read error), the write is skipped
     to prevent overwriting the existing index with incomplete data.
 
     Args:

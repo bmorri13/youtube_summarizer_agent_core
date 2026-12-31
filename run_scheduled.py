@@ -2,8 +2,7 @@
 """Entry point for scheduled channel monitoring.
 
 This script checks configured YouTube channels for new videos and processes
-any that haven't been analyzed yet. Designed for scheduled runs (e.g., hourly
-via AWS EventBridge or cron).
+any that haven't been analyzed yet. Designed for scheduled runs (cron).
 
 Usage:
     # Single channel via environment
