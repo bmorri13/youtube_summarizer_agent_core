@@ -1,0 +1,44 @@
+# Builds the image the deploy runs and tests it from the inside, with stand-ins for
+# Supabase and OpenAI. A merge to main deploys, so this is what stands before it.
+name: Checks
+
+on:
+  pull_request:
+    paths:
+      - "*.py"
+      - "tools/**"
+      - "tests/**"
+      - requirements.txt
+      - Dockerfile.fetcher
+      - docker-compose.yml
+      - .github/workflows/checks.yml
+
+# Runs the pull request's own code: read-only, and no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fetcher:
+    name: Build and test the fetcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: youtube-analyzer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image the way the deploy does
+        run: MONITOR_CHANNEL_URLS=x docker compose build fetcher
+      - name: The schedule is valid and the fetcher loads
+        run: |
+          docker run --rm youtube-analyzer-fetcher supercronic -test /app/crontab
+          docker run --rm youtube-analyzer-fetcher python -c "import local_fetcher"
+      - name: Tests
+        run: >
+          docker run --rm -v "$PWD/tests:/app/tests:ro" youtube-analyzer-fetcher
+          sh -c "pip install -q --root-user-action=ignore pytest==9.1.1 && python -m pytest -q -p no:cacheprovider tests"

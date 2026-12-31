@@ -24,43 +24,53 @@ from tools.channel import _get_latest_channel_video_impl as get_latest_channel_v
 
 
 def reconcile_vector_store() -> None:
-    """Retry vector-store ingestion for notes that previously failed to index.
+    """Bring Supabase up to date with the notes on disk.
 
-    Ingestion failures are non-fatal (the note is already on disk and the video
-    is marked processed to avoid a duplicate LLM run), so without this pass a
-    failed note would never make it into the vector store. This drains that
-    backlog on every run, so a Supabase outage self-heals once it ends.
+    1. Notes that could not be saved (Supabase was down) are saved now. A failure
+       is non-fatal when the note is made, because running the agent again would
+       cost another LLM call and a duplicate note.
+    2. Rows saved without an embedding (OpenAI was down or out of credits) get one.
     """
     if not os.environ.get("SUPABASE_URL"):
         return
 
+    from vector_store import add_missing_embeddings, ingest_document, list_ingested_source_uris
+
     pending = get_pending_vector_ingestion()
-    if not pending:
-        return
-
-    print(f"Retrying vector ingestion for {len(pending)} note(s)...")
-
-    from vector_store import ingest_document
-
-    for item in pending:
-        note_path = item.get("note_path")
-
-        if not note_path or not os.path.exists(note_path):
-            print(f"  Skipping {item['video_id']}: note file missing ({note_path})")
-            continue
-
+    if pending:
+        print(f"Saving {len(pending)} waiting note(s) to Supabase...")
         try:
-            with open(note_path, "r", encoding="utf-8") as f:
-                content = f.read()
-        except OSError as e:
-            print(f"  Skipping {item['video_id']}: cannot read note ({e})")
-            continue
+            saved = {os.path.basename(uri) for uri in list_ingested_source_uris()}
+        except Exception as e:
+            print(f"  Supabase cannot be read, trying again on the next run ({e})")
+            return
 
-        if ingest_document(content, note_path, metadata={"title": item.get("title", "")}):
+        for item in pending:
+            note_path = item.get("note_path")
+
+            if not note_path or not os.path.exists(note_path):
+                print(f"  Skipping {item['video_id']}: note file missing ({note_path})")
+                continue
+
+            # The row can be there already when only the answer to the insert was lost
+            if os.path.basename(note_path) not in saved:
+                try:
+                    with open(note_path, "r", encoding="utf-8") as f:
+                        content = f.read()
+                except OSError as e:
+                    print(f"  Skipping {item['video_id']}: cannot read note ({e})")
+                    continue
+
+                if not ingest_document(content, note_path, metadata={"title": item.get("title", "")}, embed=False):
+                    print(f"  Still failing: {os.path.basename(note_path)}")
+                    continue
+
             mark_vector_ingested(item["video_id"], True)
-            print(f"  Recovered: {os.path.basename(note_path)}")
-        else:
-            print(f"  Still failing: {os.path.basename(note_path)}")
+            print(f"  Saved: {os.path.basename(note_path)}")
+
+    added, _ = add_missing_embeddings()
+    if added:
+        print(f"Made {added} note(s) searchable")
 
 
 def fetch_and_process(channel_url: str) -> bool:
@@ -138,7 +148,7 @@ def main():
         if not keepalive():
             print("  Warning: Supabase keepalive query failed")
 
-    # Drain any backlog of notes that failed to index on a previous run.
+    # Catch up on whatever an earlier run could not save or index.
     reconcile_vector_store()
 
     print(f"Processing {len(channels)} channel(s)...")

@@ -40,7 +40,9 @@ cd frontend && npm run dev  # port 5173, proxies /api/* to localhost:8081
 
 ## Testing
 
-There is no automated test suite. Manual testing is done by running the agent against real YouTube URLs.
+`python -m pytest tests` checks that summaries reach Supabase, with the real client libraries
+against a stand-in server (`tests/conftest.py`). The `Checks` workflow runs it inside the
+fetcher image on pull requests. Everything else is tested by hand against real YouTube URLs.
 
 ## Architecture
 
@@ -55,7 +57,7 @@ The agent in `agent.py` uses LangGraph's `create_react_agent` with `ChatAnthropi
 Current tools in `tools/` — each uses LangChain `@tool` decorator and returns JSON strings:
 - `youtube.py` - `get_transcript`: Fetch video transcript and metadata via `youtube-transcript-api`
 - `channel.py` - `get_latest_channel_video`: Get latest video from a channel via RSS feed (filters out Shorts < 90s)
-- `notes.py` - `save_note`: Save analysis to local/S3, track processed videos, ingest into vector store
+- `notes.py` - `save_note`: Save analysis to disk, track processed videos, save a copy in Supabase
 - `slack.py` - `send_slack_notification`: Send Block Kit formatted notifications
 
 Helper functions (exported from `tools/__init__.py` but NOT in `ALL_TOOLS` — used by fetcher, not the LLM):
@@ -81,13 +83,18 @@ Notes are indexed for semantic search in Supabase Cloud:
 - **Bulk ingest**: `python ingest_notes.py` for migrating existing notes (idempotent — skips rows already present)
 - **Schema**: See `supabase_schema.sql` — run in Supabase SQL editor to set up
 
-**Ingestion failures are recorded and retried, not swallowed.** Ingestion is non-fatal
-by design (the note is already on disk, and re-running the agent would cost another LLM
-call and duplicate the note), so instead `save_note()` records the outcome as
-`vector_ingested` in `processed_videos.json`, and `local_fetcher.reconcile_vector_store()`
-retries any entry marked `False` on every run. A Supabase outage therefore self-heals once
-it ends. Entries missing the key entirely are ignored, so this never triggers a mass
-re-ingest of an existing index.
+**A summary reaches Supabase even when OpenAI fails.** The embedding only serves the search,
+so `ingest_document()` saves the row without one, and `add_missing_embeddings()` fills it in
+on a later run. It stops at the first failure that would hit every row, so having no OpenAI
+credits costs one call and one log line per run. Rows without an embedding are not found by
+the search.
+
+**Supabase failures are recorded and retried, not swallowed.** They are non-fatal by design
+(the note is already on disk, and re-running the agent would cost another LLM call and
+duplicate the note). `save_note()` records in `processed_videos.json`, as `vector_ingested`,
+whether the row is in Supabase, and `local_fetcher.reconcile_vector_store()` saves the ones
+marked `False` on every run. Entries missing the key entirely are ignored, so this never
+triggers a mass re-ingest of an existing index.
 
 **Free-plan pause guard**: `vector_store.keepalive()` runs on every fetcher tick.
 Supabase pauses Free-plan projects receiving too few queries over 7 days; organic traffic
@@ -124,7 +131,6 @@ and is not started by the deploy. Bring it up with
 - **YouTube Transcript API v1.2.3+**: Uses instance-based API: `YouTubeTranscriptApi().fetch(video_id)`
 - **Video metadata**: Fetched via YouTube oembed API (no API key needed)
 - **Slack**: Uses Block Kit formatting, not markdown
-- **Notes backend**: Configurable via `NOTES_BACKEND` env var (`local` or `s3`)
 - **Processed video tracking**: `processed_videos.json` in notes directory prevents duplicate processing
 - **Observability**: Stdout logging only via `observability.py`'s `get_logger()`
 
@@ -139,11 +145,11 @@ and is not started by the deploy. Bring it up with
 | `run_local.py` | Interactive REPL loop for testing multiple URLs |
 | `run_scheduled.py` | Scheduled channel monitoring (reads `MONITOR_CHANNEL_URLS`) |
 | `ingest_notes.py` | Bulk ingest notes into Supabase vector store |
-| `lambda_handler.py` | AWS Lambda handler (legacy, kept for reference) |
 
 ## CI/CD
 
-Single GitHub Actions workflow in `.github/workflows/`:
+GitHub Actions workflows in `.github/workflows/`:
+- **`checks.yml`** — Builds the fetcher image and runs the tests in it, on pull requests.
 - **`deploy.yml`** — Deploys to homelab via Tailscale SSH: syncs code via rsync, rebuilds Docker containers. Triggered on push to main.
 
 ## Environment Variables
@@ -158,7 +164,6 @@ Required for chatbot:
 
 Optional:
 - `SLACK_WEBHOOK_URL` - Slack webhook for notifications
-- `NOTES_BACKEND` - `local` (default) or `s3`
 - `NOTES_LOCAL_DIR` - Directory for local notes (default: `./notes`)
 - `CLAUDE_MODEL` - Anthropic model ID (default: `claude-sonnet-4-6`)
 - `CHATBOT_MODEL_ID` - Anthropic model for chatbot (default: `claude-sonnet-4-6`)
@@ -167,7 +172,3 @@ Optional:
 - `EMBEDDING_MODEL` - OpenAI embedding model (default: `text-embedding-3-small`)
 - `CLOUDFLARE_TUNNEL_TOKEN` - Cloudflare Tunnel token for external access
 - `LOG_LEVEL` - Logging level (default: `INFO`)
-
-## Terraform Infrastructure (Legacy)
-
-The `terraform/` directory contains the previous AWS infrastructure (Lambda, ECS, Bedrock KB, Langfuse EC2, etc.). Kept for reference and potential rollback. The project now runs on a homelab Docker Compose stack.

@@ -13,11 +13,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
 COPY agent.py .
-COPY lambda_handler.py .
 COPY server.py .
 COPY run_local.py .
 COPY run_scheduled.py .
 COPY observability.py .
+COPY vector_store.py .
 COPY tools/ ./tools/
 
 # Create notes directory

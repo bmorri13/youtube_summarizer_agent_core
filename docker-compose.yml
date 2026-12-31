@@ -29,7 +29,6 @@ services:
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
       - SLACK_DEFAULT_CHANNEL=${SLACK_DEFAULT_CHANNEL:-#youtube-summaries}
-      - NOTES_BACKEND=local
       - NOTES_LOCAL_DIR=/app/notes
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
@@ -48,7 +47,6 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
-      - NOTES_BACKEND=local
       - NOTES_LOCAL_DIR=/app/notes
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
@@ -68,7 +66,6 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
-      - NOTES_BACKEND=local
       - NOTES_LOCAL_DIR=/app/notes
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
@@ -106,7 +103,6 @@ services:
       - MONITOR_CHANNEL_URLS=${MONITOR_CHANNEL_URLS}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
-      - NOTES_BACKEND=local
       - NOTES_LOCAL_DIR=/app/notes
       - SUPABASE_URL=${SUPABASE_URL:-}
       - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY:-}

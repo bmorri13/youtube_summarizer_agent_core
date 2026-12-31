@@ -2,7 +2,7 @@
 
 import os
 
-from openai import OpenAI
+from openai import BadRequestError, OpenAI
 from supabase import create_client
 
 from observability import get_logger
@@ -129,32 +129,86 @@ def list_ingested_source_uris() -> set[str]:
     return uris
 
 
-def ingest_document(content: str, source_uri: str, metadata: dict = None) -> bool:
-    """Embed and insert a document into Supabase pgvector.
+def _openai_problem(error: Exception) -> str:
+    """Name an OpenAI failure in a few words for the log."""
+    return getattr(error, "code", None) or type(error).__name__
+
+
+def ingest_document(content: str, source_uri: str, metadata: dict = None, embed: bool = True) -> bool:
+    """Save a document in Supabase, with its embedding when OpenAI can make one.
+
+    The embedding only serves the search. When OpenAI fails (no credits, an
+    outage) the row is saved without it and add_missing_embeddings() fills it in
+    on a later run. Until then the search does not find the document.
 
     Args:
         content: Document text content
         source_uri: Source path/URI for the document
         metadata: Optional metadata dict
+        embed: False saves the row without asking OpenAI
 
     Returns:
-        True if successful, False otherwise
+        True if the row was saved, False otherwise
     """
     logger = get_logger()
 
-    try:
-        embedding = get_embedding(content)
-        supabase = _get_supabase_client()
+    embedding = None
+    if embed:
+        try:
+            embedding = get_embedding(content)
+        except Exception as e:
+            logger.warning(f"No embedding for {source_uri} ({_openai_problem(e)}): saving it without one")
 
-        supabase.table("documents").insert({
+    try:
+        _get_supabase_client().table("documents").insert({
             "content": content,
             "embedding": embedding,
             "source_uri": source_uri,
             "metadata": metadata or {},
         }).execute()
 
-        logger.info(f"Ingested document: {source_uri}")
+        logger.info(f"Saved to Supabase: {source_uri}")
         return True
     except Exception as e:
-        logger.error(f"Vector ingestion error for {source_uri}: {e}")
+        logger.error(f"Could not save {source_uri} to Supabase: {e}")
         return False
+
+
+def add_missing_embeddings(limit: int = 200) -> tuple[int, int]:
+    """Make the embeddings of rows that were saved without one.
+
+    Stops at the first failure that would hit every row (no credits, an outage),
+    so a long OpenAI problem costs one call per run and one line in the log.
+
+    Returns:
+        Tuple of (embeddings added, rows still without one)
+    """
+    logger = get_logger()
+    added = 0
+
+    try:
+        supabase = _get_supabase_client()
+        rows = (
+            supabase.table("documents").select("id,content")
+            .is_("embedding", "null").order("id").limit(limit).execute()
+        ).data or []
+
+        for row in rows:
+            try:
+                embedding = get_embedding(row["content"])
+            except BadRequestError as e:  # this document only, for example too long
+                logger.warning(f"No embedding for document {row['id']} ({_openai_problem(e)})")
+                continue
+            except Exception as e:
+                logger.warning(
+                    f"{len(rows) - added} document(s) are in Supabase but not searchable yet: "
+                    f"OpenAI failed ({_openai_problem(e)})"
+                )
+                break
+            supabase.table("documents").update({"embedding": embedding}).eq("id", row["id"]).execute()
+            added += 1
+    except Exception as e:
+        logger.error(f"Could not add missing embeddings: {e}")
+        return added, -1
+
+    return added, len(rows) - added
