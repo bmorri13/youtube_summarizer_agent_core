@@ -40,7 +40,7 @@ cd frontend && npm run dev  # port 5173, proxies /api/* to localhost:8081
 
 ## Testing
 
-`python -m pytest tests` checks that summaries reach Supabase, with the real client libraries
+`python -m pytest tests` runs a video from the channel to the note, Supabase and Slack, with the real client libraries
 against a stand-in server (`tests/conftest.py`). The `Checks` workflow runs it inside the
 fetcher image on pull requests. Everything else is tested by hand against real YouTube URLs.
 

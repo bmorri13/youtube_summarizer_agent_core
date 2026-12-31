@@ -1,4 +1,4 @@
-"""A stand-in for Supabase and OpenAI, so the tests use the real client libraries."""
+"""A stand-in for Supabase, OpenAI, Claude and Slack, so the tests use the real client libraries."""
 
 import json
 import os
@@ -21,6 +21,9 @@ class Fake:
         self.openai = "ok"      # ok | no_credits
         self.supabase = "ok"    # ok | down
         self.embedding_calls = 0
+        self.claude = []        # the answers Claude gives, in order
+        self.prompts = []
+        self.slack = []
 
     def handle(self, method, url, body):
         if url.path.endswith("/embeddings"):
@@ -33,6 +36,17 @@ class Fake:
                                        "param": None, "code": "context_length_exceeded"}}
             return 200, {"object": "list", "model": body["model"], "usage": {"prompt_tokens": 1, "total_tokens": 1},
                          "data": [{"object": "embedding", "index": 0, "embedding": [0.5] * 1536}]}
+
+        if url.path == "/v1/messages":
+            self.prompts.append(body)
+            content = self.claude.pop(0)
+            tools = any(block["type"] == "tool_use" for block in content)
+            return 200, {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
+                         "content": content, "stop_reason": "tool_use" if tools else "end_turn",
+                         "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        if url.path == "/slack":
+            self.slack.append(body)
+            return 200, "ok"
 
         assert url.path == "/rest/v1/documents", url.path
         if self.supabase == "down":
@@ -79,6 +93,10 @@ def fake(tmp_path, monkeypatch):
     base = f"http://127.0.0.1:{server.server_port}"
     monkeypatch.setenv("NOTES_LOCAL_DIR", str(tmp_path))
     monkeypatch.setenv("SUPABASE_URL", base)
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", base + "/slack")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("ANTHROPIC_API_URL", base)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", base)
 
     import vector_store
     from openai import OpenAI
