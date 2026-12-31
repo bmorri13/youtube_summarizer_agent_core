@@ -1,19 +1,24 @@
-# Builds the image the deploy runs and tests it from the inside, with stand-ins for
-# Supabase and OpenAI. A merge to main deploys, so this is what stands before it.
+# Builds every image and tests it from the inside, with stand-ins for Claude, Supabase,
+# OpenAI and Slack. A merge to main deploys the fetcher, so this is what stands before it.
 name: Checks
 
 on:
   pull_request:
+    # Everything the images are built from. The dependency agent counts a workflow as a
+    # check of a change only when its paths cover the files, so don't remove the filter.
     paths:
       - "*.py"
       - "tools/**"
       - "tests/**"
+      - "frontend/**"
+      - requirements.in
       - requirements.txt
-      - Dockerfile.fetcher
+      - requirements-test.txt
+      - Dockerfile.*
       - docker-compose.yml
       - .github/workflows/checks.yml
 
-# Runs the pull request's own code: read-only, and no secrets.
+# Runs the pull request's own code and its new dependencies: read-only, and no secrets.
 permissions:
   contents: read
 
@@ -21,24 +26,59 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  COMPOSE_PROJECT_NAME: youtube-analyzer
+  MONITOR_CHANNEL_URLS: https://www.youtube.com/@example
+
 jobs:
   fetcher:
     name: Build and test the fetcher
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      COMPOSE_PROJECT_NAME: youtube-analyzer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build the image the way the deploy does
-        run: MONITOR_CHANNEL_URLS=x docker compose build fetcher
-      - name: The schedule is valid and the fetcher loads
-        run: |
-          docker run --rm youtube-analyzer-fetcher supercronic -test /app/crontab
-          docker run --rm youtube-analyzer-fetcher python -c "import local_fetcher"
+        run: docker compose build fetcher
+      - name: The schedule is valid
+        run: docker run --rm youtube-analyzer-fetcher supercronic -test /app/crontab
       - name: Tests
         run: >
-          docker run --rm -v "$PWD/tests:/app/tests:ro" youtube-analyzer-fetcher
-          sh -c "pip install -q --root-user-action=ignore pytest==9.1.1 && python -m pytest -q -p no:cacheprovider tests"
+          docker run --rm -v "$PWD/tests:/app/tests:ro" -v "$PWD/requirements-test.txt:/app/requirements-test.txt:ro"
+          youtube-analyzer-fetcher
+          sh -c "pip install -q --root-user-action=ignore -r requirements-test.txt
+          && python -m pytest -q -p no:cacheprovider tests"
+      - name: The container stays up
+        run: |
+          docker compose up -d fetcher
+          sleep 5
+          test "$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' youtube-fetcher)" = "running 0"
+
+  others:
+    name: Build and open the chatbot and the API
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint the page
+        run: >
+          docker run --rm -v "$PWD/frontend:/src:ro" "$(sed -n 's/^FROM \(node:[^ ]*\).*/\1/p' Dockerfile.chatbot)"
+          sh -c "cp -r /src /page && cd /page && npm ci --no-fund && npm run lint"
+      - name: Build and start
+        run: docker compose --profile chatbot --profile server up -d --build chatbot server
+      - name: They answer
+        run: |
+          answers() { curl -fsS --retry 20 --retry-delay 2 --retry-all-errors "$1"; }
+          answers http://127.0.0.1:8081/health | grep healthy
+          answers http://127.0.0.1:8080/health | grep healthy
+          page=$(answers http://127.0.0.1:8081/)
+          grep 'id="root"' <<<"$page"
+          grep -oE '/assets/[^"]+' <<<"$page" | while read -r asset; do
+            answers "http://127.0.0.1:8081$asset" | wc -c
+          done
+      - name: Logs
+        if: failure()
+        run: docker compose --profile chatbot --profile server logs

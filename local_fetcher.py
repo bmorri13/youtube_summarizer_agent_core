@@ -4,22 +4,28 @@
 Runs on a homelab server (inside Docker) to bypass YouTube transcript
 blocking that affects cloud IPs. Fetches transcripts locally and processes
 them in-process via the agent.
+
+    python local_fetcher.py            one pass over the channels (cron runs this)
+    python local_fetcher.py --check    ask each service a question, change nothing
 """
 
 import os
 import sys
+import time
 
 from dotenv import load_dotenv
 load_dotenv()
 
-from youtube_transcript_api import YouTubeTranscriptApi
+from anthropic import Anthropic
+from youtube_transcript_api import RequestBlocked, YouTubeTranscriptApi
 
-from agent import run_agent_with_transcript
+from agent import CLAUDE_MODEL, run_agent_with_transcript
 from tools import (
     get_pending_vector_ingestion,
     is_video_processed,
     mark_vector_ingested,
 )
+from tools.notes import load_processed_index
 from tools.channel import _get_latest_channel_video_impl as get_latest_channel_video
 
 
@@ -127,6 +133,54 @@ def fetch_and_process(channel_url: str) -> bool:
         return False
 
 
+def check(attempts: int = 3, pause: float = 10) -> bool:
+    """Ask Claude, Supabase and YouTube one question each, with the live settings.
+
+    The deploy runs this in the new container. It summarizes nothing, posts nothing and
+    writes nothing. Slack is left out: every way to ask it posts a message.
+    """
+    def claude():
+        return Anthropic().models.retrieve(CLAUDE_MODEL).id
+
+    def supabase():
+        from vector_store import keepalive
+        if not keepalive():
+            raise RuntimeError("the documents table cannot be read")
+        return "the documents table answers"
+
+    def youtube():
+        # Videos that had a transcript before, so a failure is not about the video
+        videos = list(load_processed_index().get("videos", {}))[-3:]
+        if not videos:
+            return "skipped, no video was processed yet"
+        for i, video_id in enumerate(videos, 1):
+            try:
+                return f"{len(YouTubeTranscriptApi().fetch(video_id))} lines of transcript"
+            except RequestBlocked:
+                return "WARNING: YouTube is blocking this address, which no version of the app can fix"
+            except Exception:
+                if i == len(videos):
+                    raise
+
+    questions = [("Claude", claude), ("YouTube", youtube)]
+    if os.environ.get("SUPABASE_URL"):
+        questions.append(("Supabase", supabase))
+
+    passed = True
+    for name, question in questions:
+        for attempt in range(1, attempts + 1):
+            try:
+                print(f"{name}: {question()}")
+                break
+            except Exception as e:
+                if attempt == attempts:
+                    print(f"{name}: FAILED: {type(e).__name__}: {str(e)[:300]}")
+                    passed = False
+                else:
+                    time.sleep(pause)
+    return passed
+
+
 def main():
     """Main entry point."""
     channels_str = os.getenv("MONITOR_CHANNEL_URLS", "")
@@ -162,4 +216,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--check" in sys.argv[1:]:
+        sys.exit(0 if check() else 1)
     main()

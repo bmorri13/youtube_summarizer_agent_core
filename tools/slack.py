@@ -5,6 +5,8 @@ import os
 import requests
 from langchain_core.tools import tool
 
+from observability import get_logger
+
 
 def build_slack_blocks(
     video_title: str,
@@ -168,12 +170,14 @@ def send_slack_notification(
     try:
         if webhook_url:
             send_via_webhook(blocks, fallback_text, webhook_url)
+            get_logger().info(f"Posted to Slack: {video_title}")
             return json.dumps({
                 "success": True,
                 "method": "webhook"
             })
         elif bot_token:
             send_via_bot(blocks, fallback_text, bot_token, default_channel)
+            get_logger().info(f"Posted to Slack: {video_title}")
             return json.dumps({
                 "success": True,
                 "method": "bot",
@@ -187,14 +191,18 @@ def send_slack_notification(
             })
 
     except requests.exceptions.Timeout:
+        get_logger().error(f"Slack post failed (timeout): {video_title}")
         return json.dumps({
             "success": False,
             "error": "Slack request timed out"
         })
     except requests.exceptions.RequestException as e:
+        # Not the exception's text: it holds the webhook address, which is a secret
+        status = getattr(e.response, "status_code", None)
+        get_logger().error(f"Slack post failed ({status or type(e).__name__}): {video_title}")
         return json.dumps({
             "success": False,
-            "error": f"Error sending Slack notification: {str(e)}"
+            "error": f"Error sending Slack notification ({status or type(e).__name__})"
         })
     except Exception as e:
         return json.dumps({
